@@ -24,7 +24,7 @@ dialog select,dialog textarea{width:100%}.f{font-size:12px;color:var(--mu);margi
 .leg{font-size:12px;color:var(--mu);margin:-4px 0 10px}
 </style></head><body>
 <h1>Camp Spot</h1>
-<div class="row"><select id="area"></select><select id="rad"><option value="800">0.8 km</option><option value="1200" selected>1.2 km</option><option value="2000">2 km</option></select></div>
+<div class="row"><select id="area"></select><select id="rad"><option value="805">0.5 mi</option><option value="1610" selected>1 mi</option><option value="3219">2 mi</option><option value="4828">3 mi</option><option value="8047">5 mi</option></select></div>
 <div class="row"><button class="p" id="go">Find flat, quiet spots</button></div>
 <div id="st"></div>
 <div id="map"></div><div class="leg" id="leg" style="display:none">Numbered pins = spots (green 80+, yellow 60+, red below) · orange dots = apartment buildings · purple = nights you logged</div>
@@ -64,11 +64,29 @@ const LOG=()=>JSON.parse(localStorage.csf_log||'[]'),SAVE=l=>localStorage.csf_lo
 const dist=(a,b,c,d)=>Math.hypot(a-c,b-d);
 function grid(a){const g={};a.forEach(o=>{const k=Math.floor(o.x/60)+','+Math.floor(o.y/60);(g[k]=g[k]||[]).push(o)});
  return(x,y,r)=>{const o=[],i=Math.floor(x/60),j=Math.floor(y/60),n=Math.ceil(r/60);for(let a=i-n;a<=i+n;a++)for(let b=j-n;b<=j+n;b++)for(const q of g[a+','+b]||[])o.push(q);return o}}
-async function overpass(la,lo,r){
- const q=`[out:json][timeout:60];way["building"](around:${r},${la},${lo})->.b;way["highway"~"^(residential|unclassified|tertiary|living_street)$"]["access"!~"^(private|no)$"](around:${r},${la},${lo})->.h;node["highway"~"^(street_lamp|bus_stop)$"](around:${r},${la},${lo})->.n;.b out center tags qt;.h out geom qt;.n out qt;`;
- for(const u of['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter']){
-  try{const r=await fetch(u,{method:'POST',body:'data='+encodeURIComponent(q)});if(r.ok)return await r.json()}catch(e){}}
- throw new Error('Map data service busy, try again');}
+async function overpass(q){
+ const urls=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.private.coffee/api/interpreter'];
+ for(let n=0;n<2;n++)for(const u of urls){
+  const ac=new AbortController(),t=setTimeout(()=>ac.abort(),50000);
+  st('Loading map data… ('+new URL(u).host+')');
+  try{const res=await fetch(u,{method:'POST',body:'data='+encodeURIComponent(q),signal:ac.signal});
+   if(res.ok){const j=await res.json();clearTimeout(t);if(Array.isArray(j.elements)&&!(j.remark&&/error|timed out/i.test(j.remark)))return j}}catch(e){}
+  clearTimeout(t)}
+ throw new Error('Map servers are busy or slow. Wait a minute and try again, or pick a smaller radius.');}
+async function load(c,R){
+ st('Finding apartment complexes…');
+ const a=await overpass(`[out:json][timeout:40];(way["building"="apartments"](around:${R},${c[0]},${c[1]});way["building"~"^(residential|dormitory)$"]["building:levels"~"^([3-9]|[1-9][0-9])$"](around:${R},${c[0]},${c[1]}););out center qt;`);
+ const g={};
+ for(const e of a.elements){if(!e.center)continue;const[x,y]=P(e.center.lat,e.center.lon),k=Math.floor(x/300)+','+Math.floor(y/300);const o=g[k]||(g[k]={n:0,x:0,y:0});o.n++;o.x+=x;o.y+=y}
+ const cells=Object.values(g).map(o=>({n:o.n,x:o.x/o.n,y:o.y/o.n,d:Math.hypot(o.x/o.n,o.y/o.n)}));
+ if(!cells.length)throw new Error('No apartment complexes found here. Try a bigger radius.');
+ const pick=new Set([...cells].sort((p,q)=>q.n-p.n||p.d-q.d).slice(0,40));
+ [...cells].sort((p,q)=>p.d-q.d).slice(0,20).forEach(x=>pick.add(x));
+ const L=[...pick].map(o=>U(o.x,o.y));
+ st(`Loading streets near ${L.length} apartment areas…`);
+ const un=f=>'('+L.map(p=>f(p[0],p[1])).join('')+')';
+ return overpass(`[out:json][timeout:40];${un((a,b)=>`way["building"](around:220,${a},${b});`)}->.b;${un((a,b)=>`way["highway"~"^(residential|unclassified|tertiary|living_street)$"]["access"!~"^(private|no)$"](around:220,${a},${b});`)}->.h;${un((a,b)=>`node["highway"~"^(street_lamp|bus_stop)$"](around:220,${a},${b});`)}->.n;.b out center tags qt;.h out geom qt;.n out qt;`);
+}
 let EC={};try{EC=JSON.parse(localStorage.csf_el||'{}')}catch(e){}
 async function elev(la,lo){const k=la.toFixed(5)+','+lo.toFixed(5);if(k in EC)return EC[k];let v;
  try{const j=await(await fetch(`https://epqs.nationalmap.gov/v1/json?x=${lo}&y=${la}&wkid=4326&units=Meters&includeDate=false`)).json();v=parseFloat(j.value);if(isNaN(v)||v<-500)throw 0}
@@ -99,8 +117,8 @@ $('#go').onclick=async()=>{
  try{
   let c=AREAS[$('#area').value];const R=+$('#rad').value;
   if(!c){st('Getting GPS…');const p=await pos();c=[p.coords.latitude,p.coords.longitude]}
-  O=c;st('Loading streets and buildings…');
-  const d=await overpass(c[0],c[1],R);
+  O=c;
+  const d=await load(c,R);
   const B=[],H=[],N=[],cnt={};
   for(const e of d.elements){
    if(e.type==='way'&&e.tags&&e.tags.building&&e.center){const[x,y]=P(e.center.lat,e.center.lon),t=e.tags.building,lv=+e.tags['building:levels']||0;
@@ -123,7 +141,7 @@ $('#go').onclick=async()=>{
       if(w.tags.highway==='tertiary')ex+=2;
       C.push({cx,cy,hx,hy,nx,ny,ex,hs,across,lamps,near,name:w.tags.name||'Unnamed street',pre:100-ex*7+(across?10:0)})}}}}
   C.sort((a,b)=>b.pre-a.pre);const S=[];
-  for(const k of C){if(S.length>=40)break;if(!S.some(o=>dist(o.cx,o.cy,k.cx,k.cy)<35))S.push(k)}
+  for(const k of C){if(S.length>=50)break;if(!S.some(o=>dist(o.cx,o.cy,k.cx,k.cy)<35))S.push(k)}
   if(!S.length){st('No candidates found. Try a bigger radius or another area.');return}
   let done=0;
   await pool(S,6,async k=>{
@@ -145,7 +163,7 @@ $('#go').onclick=async()=>{
    return `<div class="c" id="k${i}"><h3 onclick="foc(${i})"><span>${i+1}. ${k.name.replace(/</g,'&lt;')}</span><span class="sc">${k.score}</span></h3>
    <div class="mu">Park on the ${card8(k.nx,k.ny)} curb</div>
    <div class="${cs}">Grade ${k.al.toFixed(1)}% along · ${k.cr.toFixed(1)}% across</div>
-   <div class="mu">${k.hs} home${k.hs==1?'':'s'} on your side · ${k.across?'apartments across ✓':'no apartments across'} · ${k.lamps} light${k.lamps==1?'':'s'} · apts ${Math.round(k.near)} m</div>
+   <div class="mu">${k.hs} home${k.hs==1?'':'s'} on your side · ${k.across?'apartments across ✓':'no apartments across'} · ${k.lamps} light${k.lamps==1?'':'s'} · apts ${Math.round(k.near*3.281)} ft · ${(Math.hypot(k.cx,k.cy)/1609).toFixed(1)} mi from start</div>
    ${k.hv!=null?`<div class="ok">★ ${k.hv.toFixed(1)}/5 over ${k.hn} night${k.hn==1?'':'s'}</div>`:''}
    <div class="row"><button class="p" onclick="window.open('https://www.google.com/maps/dir/?api=1&destination=${k.la},${k.lo}&travelmode=driving')">Navigate</button><button onclick="openLog(${k.la},${k.lo},'${k.name.replace(/['<]/g,'')}')">Log night</button></div></div>`}).join('');
   drawMap(T,B,hist);
