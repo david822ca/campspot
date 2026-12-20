@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0f1419">
+<title>Camp Spot</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--bg:#0f1419;--card:#1a2129;--tx:#e8edf2;--mu:#8b98a5;--ac:#5ec27a;--bad:#e5645a;--wa:#e0b341}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,sans-serif;padding:12px;max-width:640px;margin:auto}
+h1{font-size:22px;margin:4px 0 10px}h2{font-size:16px;margin:18px 0 8px}
+select,button,input,textarea{font:inherit;color:var(--tx);background:var(--card);border:1px solid #2c3742;border-radius:10px;padding:10px}
+button{cursor:pointer}button.p{background:var(--ac);color:#06210f;border:0;font-weight:700}
+.row{display:flex;gap:8px;margin-bottom:8px}.row>*{flex:1;min-width:0}
+#st{color:var(--mu);font-size:14px;min-height:20px;margin:6px 0}
+#map{height:340px;border-radius:14px;display:none;margin-bottom:10px}
+.c{background:var(--card);border-radius:14px;padding:12px;margin-bottom:10px}
+.c h3{margin:0 0 2px;font-size:16px;display:flex;justify-content:space-between;gap:8px;cursor:pointer}
+.sc{color:var(--ac);font-weight:800}.mu{color:var(--mu);font-size:14px}.ok{color:var(--ac)}.bd{color:var(--bad)}.wa{color:var(--wa)}
+.c .row{margin:8px 0 0}dialog{background:var(--card);color:var(--tx);border:0;border-radius:14px;width:92%;max-width:480px}
+dialog::backdrop{background:#000a}label{display:block;margin:8px 0 2px;font-size:14px;color:var(--mu)}
+dialog select,dialog textarea{width:100%}.f{font-size:12px;color:var(--mu);margin-top:18px}
+.pin{width:26px;height:26px;border-radius:50%;color:#06210f;font-weight:800;font-size:13px;display:flex;align-items:center;justify-content:center;border:2px solid #fff}
+.leg{font-size:12px;color:var(--mu);margin:-4px 0 10px}
+</style></head><body>
+<h1>Camp Spot</h1>
+<div class="row"><select id="area"></select><select id="rad"><option value="800">0.8 km</option><option value="1200" selected>1.2 km</option><option value="2000">2 km</option></select></div>
+<div class="row"><button class="p" id="go">Find flat, quiet spots</button></div>
+<div id="st"></div>
+<div id="map"></div><div class="leg" id="leg" style="display:none">Numbered pins = spots (green 80+, yellow 60+, red below) · orange dots = apartment buildings · purple = nights you logged</div>
+<div id="res"></div>
+
+<h2>Level meter</h2>
+<div class="c"><div class="mu">Lay the phone flat on the dash, screen up, top toward the front of the car.</div>
+<div class="row"><button id="tb">Start meter</button></div><div id="tv" style="font-weight:700;margin-top:6px"></div></div>
+
+<h2>Nights</h2>
+<div class="row"><button id="lg">Log tonight/last night here (GPS)</button><button id="ex">Export CSV</button></div>
+<div id="hist"></div>
+
+<dialog id="dlg"><form method="dialog" id="fm">
+<b id="dt">Log night</b>
+<label>Sleep quality</label><select id="r1"></select>
+<label>How level it felt</label><select id="r2"></select>
+<label>Quiet</label><select id="r3"></select>
+<label>Dark / unseen</label><select id="r4"></select>
+<label><input type="checkbox" id="hs"> Someone knocked / hassled me</label>
+<label><input type="checkbox" id="sg"> Posted signs checked (no overnight ban)</label>
+<label>Notes</label><textarea id="nt" rows="2"></textarea>
+<div class="row" style="margin-top:12px"><button type="button" id="cn">Cancel</button><button class="p" type="button" id="sv">Save</button></div>
+</form></dialog>
+<div class="f">Elevation is ~10 m resolution, so slopes are estimates: confirm with the level meter when you park. Check local overnight-parking rules, permit zones and street-sweeping signs.</div>
+
+<script>
+const $=s=>document.querySelector(s),st=t=>$('#st').textContent=t;
+const AREAS={"My location (GPS)":null,"Ventura":[34.2805,-119.2945],"Oxnard":[34.1975,-119.1771],"Camarillo":[34.2164,-119.0376],"Moorpark":[34.2856,-118.8820],"Simi Valley":[34.2694,-118.7815],"Thousand Oaks":[34.1706,-118.8376]};
+$('#area').innerHTML=Object.keys(AREAS).map(k=>`<option>${k}</option>`).join('');
+['#r1','#r2','#r3','#r4'].forEach(s=>$(s).innerHTML=[1,2,3,4,5].map(n=>`<option ${n==3?'selected':''}>${n}</option>`).join(''));
+const HOUSE=new Set(['house','detached','semidetached_house','terrace','residential','bungalow']),NOH=new Set(['garage','garages','carport','shed','roof','service','hut','greenhouse']);
+let O;const KX=()=>Math.cos(O[0]*Math.PI/180)*111320;
+const P=(la,lo)=>[(lo-O[1])*KX(),(la-O[0])*110574],U=(x,y)=>[O[0]+y/110574,O[1]+x/KX()];
+const pos=()=>new Promise((a,b)=>navigator.geolocation.getCurrentPosition(a,b,{enableHighAccuracy:true,timeout:20000}));
+const LOG=()=>JSON.parse(localStorage.csf_log||'[]'),SAVE=l=>localStorage.csf_log=JSON.stringify(l);
+const dist=(a,b,c,d)=>Math.hypot(a-c,b-d);
+function grid(a){const g={};a.forEach(o=>{const k=Math.floor(o.x/60)+','+Math.floor(o.y/60);(g[k]=g[k]||[]).push(o)});
+ return(x,y,r)=>{const o=[],i=Math.floor(x/60),j=Math.floor(y/60),n=Math.ceil(r/60);for(let a=i-n;a<=i+n;a++)for(let b=j-n;b<=j+n;b++)for(const q of g[a+','+b]||[])o.push(q);return o}}
+async function overpass(la,lo,r){
+ const q=`[out:json][timeout:60];way["building"](around:${r},${la},${lo})->.b;way["highway"~"^(residential|unclassified|tertiary|living_street)$"]["access"!~"^(private|no)$"](around:${r},${la},${lo})->.h;node["highway"~"^(street_lamp|bus_stop)$"](around:${r},${la},${lo})->.n;.b out center tags qt;.h out geom qt;.n out qt;`;
+ for(const u of['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter']){
+  try{const r=await fetch(u,{method:'POST',body:'data='+encodeURIComponent(q)});if(r.ok)return await r.json()}catch(e){}}
+ throw new Error('Map data service busy, try again');}
+let EC={};try{EC=JSON.parse(localStorage.csf_el||'{}')}catch(e){}
+async function elev(la,lo){const k=la.toFixed(5)+','+lo.toFixed(5);if(k in EC)return EC[k];let v;
+ try{const j=await(await fetch(`https://epqs.nationalmap.gov/v1/json?x=${lo}&y=${la}&wkid=4326&units=Meters&includeDate=false`)).json();v=parseFloat(j.value);if(isNaN(v)||v<-500)throw 0}
+ catch(e){const j=await(await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${la}&longitude=${lo}`)).json();v=j.elevation[0]}
+ EC[k]=v;return v}
+async function pool(tasks,n,fn){let i=0;await Promise.all(Array.from({length:n},async()=>{while(i<tasks.length){const t=tasks[i++];await fn(t)}}))}
+const card8=(x,y)=>['north','northeast','east','southeast','south','southwest','west','northwest'][Math.round((Math.atan2(x,y)*180/Math.PI+360)%360/45)%8];
+
+let M,ML,MK=[];
+function drawMap(R2,B,hist){
+ $('#map').style.display='block';$('#leg').style.display='block';
+ if(!M){M=L.map('map');L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(M);ML=L.layerGroup().addTo(M)}
+ M.invalidateSize();ML.clearLayers();MK=[];
+ B.filter(b=>b.apt).forEach(b=>{const p=U(b.x,b.y);L.circleMarker(p,{radius:4,color:'#e08a33',fillColor:'#e08a33',fillOpacity:.7,weight:1}).addTo(ML)});
+ hist.forEach(h=>L.circleMarker([h.lat,h.lon],{radius:6,color:'#b07cf0',fillColor:'#b07cf0',fillOpacity:.8,weight:2}).bindPopup(`${h.date}: ${h.overall.toFixed(1)}/5`).addTo(ML));
+ const pts=[];
+ R2.forEach((k,i)=>{const col=k.score>=80?'#5ec27a':k.score>=60?'#e0b341':'#e5645a';
+  const m=L.marker([k.la,k.lo],{icon:L.divIcon({className:'',iconSize:[26,26],iconAnchor:[13,13],html:`<div class="pin" style="background:${col}">${i+1}</div>`}),zIndexOffset:1000-i})
+   .bindPopup(`<b>${i+1}. ${k.name.replace(/</g,'&lt;')}</b><br>Score ${k.score} · ${k.al.toFixed(1)}% / ${k.cr.toFixed(1)}%<br><a target="_blank" href="https://www.google.com/maps/dir/?api=1&destination=${k.la},${k.lo}&travelmode=driving">Navigate</a>`).addTo(ML);
+  m.on('click',()=>{const e=document.getElementById('k'+i);if(e)e.scrollIntoView({behavior:'smooth',block:'center'})});
+  MK.push(m);pts.push([k.la,k.lo])});
+ M.fitBounds(pts,{padding:[30,30],maxZoom:17});
+}
+function foc(i){$('#map').scrollIntoView({behavior:'smooth',block:'start'});const m=MK[i];if(m){M.setView(m.getLatLng(),18);m.openPopup()}}
+
+$('#go').onclick=async()=>{
+ $('#go').disabled=true;$('#res').innerHTML='';
+ try{
+  let c=AREAS[$('#area').value];const R=+$('#rad').value;
+  if(!c){st('Getting GPS…');const p=await pos();c=[p.coords.latitude,p.coords.longitude]}
+  O=c;st('Loading streets and buildings…');
+  const d=await overpass(c[0],c[1],R);
+  const B=[],H=[],N=[],cnt={};
+  for(const e of d.elements){
+   if(e.type==='way'&&e.tags&&e.tags.building&&e.center){const[x,y]=P(e.center.lat,e.center.lon),t=e.tags.building,lv=+e.tags['building:levels']||0;
+    const apt=t==='apartments'||((t==='residential'||t==='dormitory')&&lv>=3);
+    B.push({x,y,apt,w:apt?1.5:HOUSE.has(t)?1:NOH.has(t)?0:t==='yes'?.6:.3})}
+   else if(e.type==='way'&&e.geometry){H.push(e);e.nodes.forEach(n=>cnt[n]=(cnt[n]||0)+1)}
+   else if(e.type==='node'){const[x,y]=P(e.lat,e.lon);N.push({x,y,bus:e.tags.highway==='bus_stop'})}}
+  const gB=grid(B),gN=grid(N),C=[];
+  st('Scoring exposure…');
+  for(const w of H){
+   const pts=w.geometry.map(g=>P(g.lat,g.lon)),sh=pts.filter((_,i)=>cnt[w.nodes[i]]>1);
+   for(let i=0;i<pts.length-1;i++){const[x1,y1]=pts[i],[x2,y2]=pts[i+1],L=dist(x1,y1,x2,y2);if(L<1)continue;const hx=(x2-x1)/L,hy=(y2-y1)/L;
+    for(let t=9;t<L;t+=18){const px=x1+hx*t,py=y1+hy*t;if(sh.some(s=>dist(s[0],s[1],px,py)<14))continue;
+     for(const s of[1,-1]){const nx=-hy*s,ny=hx*s,cx=px+nx*4.5,cy=py+ny*4.5;let near=1e9,across=0,ex=0,hs=0,lamps=0;
+      for(const b of gB(cx,cy,130)){const dd=dist(b.x,b.y,cx,cy);if(b.apt&&dd<near)near=dd;if(dd>75)continue;
+       const same=Math.sign(hx*(b.y-py)-hy*(b.x-px))===s;
+       if(same){if(dd<=40){ex+=2*b.w;if(b.w>=1)hs++}}else{if(b.apt&&dd<=75)across++;if(dd<=45)ex+=.35*b.w}}
+      if(near>130)continue;
+      for(const q of gN(cx,cy,45)){const dd=dist(q.x,q.y,cx,cy);if(q.bus&&dd<45)ex+=3;else if(!q.bus&&dd<25&&lamps<3){lamps++;ex+=.7}}
+      if(w.tags.highway==='tertiary')ex+=2;
+      C.push({cx,cy,hx,hy,nx,ny,ex,hs,across,lamps,near,name:w.tags.name||'Unnamed street',pre:100-ex*7+(across?10:0)})}}}}
+  C.sort((a,b)=>b.pre-a.pre);const S=[];
+  for(const k of C){if(S.length>=40)break;if(!S.some(o=>dist(o.cx,o.cy,k.cx,k.cy)<35))S.push(k)}
+  if(!S.length){st('No candidates found. Try a bigger radius or another area.');return}
+  let done=0;
+  await pool(S,6,async k=>{
+   const q=[[k.cx+k.hx*12,k.cy+k.hy*12],[k.cx-k.hx*12,k.cy-k.hy*12],[k.cx+k.nx*5,k.cy+k.ny*5],[k.cx-k.nx*5,k.cy-k.ny*5]].map(p=>U(p[0],p[1]));
+   try{const e=await Promise.all(q.map(p=>elev(p[0],p[1])));k.al=Math.abs(e[0]-e[1])/24*100;k.cr=Math.abs(e[2]-e[3])/10*100}catch(x){k.al=null}
+   st(`Checking slope… ${++done}/${S.length}`)});
+  try{if(Object.keys(EC).length>6000)EC={};localStorage.csf_el=JSON.stringify(EC)}catch(e){}
+  const hist=LOG(),R2=[];
+  for(const k of S){if(k.al==null||k.al>4||k.cr>4)continue;
+   const[la,lo]=U(k.cx,k.cy);const hh=hist.filter(h=>dist(...P(h.lat,h.lon),k.cx,k.cy)<30);
+   const hv=hh.length?hh.reduce((a,h)=>a+h.overall,0)/hh.length:null;
+   k.score=Math.max(0,Math.round(100-k.ex*7-k.al*7-k.cr*9+(k.across?10:0)+(hv!=null?(hv-3)*10:0)));k.la=la;k.lo=lo;k.hv=hv;k.hn=hh.length;R2.push(k)}
+  R2.sort((a,b)=>b.score-a.score);
+  if(!R2.length){st('Nothing level enough nearby. Try another area.');return}
+  const T=R2.slice(0,20);
+  st(`${R2.length} level candidates, best first. Tap a title to see it on the map.`);
+  $('#res').innerHTML=T.map((k,i)=>{
+   const cs=k.al<=2&&k.cr<=2?'ok':'wa';
+   return `<div class="c" id="k${i}"><h3 onclick="foc(${i})"><span>${i+1}. ${k.name.replace(/</g,'&lt;')}</span><span class="sc">${k.score}</span></h3>
+   <div class="mu">Park on the ${card8(k.nx,k.ny)} curb</div>
+   <div class="${cs}">Grade ${k.al.toFixed(1)}% along · ${k.cr.toFixed(1)}% across</div>
+   <div class="mu">${k.hs} home${k.hs==1?'':'s'} on your side · ${k.across?'apartments across ✓':'no apartments across'} · ${k.lamps} light${k.lamps==1?'':'s'} · apts ${Math.round(k.near)} m</div>
+   ${k.hv!=null?`<div class="ok">★ ${k.hv.toFixed(1)}/5 over ${k.hn} night${k.hn==1?'':'s'}</div>`:''}
+   <div class="row"><button class="p" onclick="window.open('https://www.google.com/maps/dir/?api=1&destination=${k.la},${k.lo}&travelmode=driving')">Navigate</button><button onclick="openLog(${k.la},${k.lo},'${k.name.replace(/['<]/g,'')}')">Log night</button></div></div>`}).join('');
+  drawMap(T,B,hist);
+ }catch(e){st('Error: '+(e.message||'location or network problem'))}
+ finally{$('#go').disabled=false}};
+
+let tOn=0,tl={};
+$('#tb').onclick=()=>{if(tOn)return;tOn=1;$('#tb').textContent='Meter running';
+ addEventListener('deviceorientation',e=>{if(e.beta==null)return;tl.p=Math.tan(e.beta*Math.PI/180)*100;tl.r=Math.tan(e.gamma*Math.PI/180)*100;
+  $('#tv').textContent=`Front/back ${tl.p.toFixed(1)}% · Side/side ${tl.r.toFixed(1)}%`})};
+let cur={};
+function openLog(la,lo,n){cur={la,lo,n};$('#dt').textContent='Log night: '+(n||'this spot');$('#dlg').showModal()}
+$('#lg').onclick=async()=>{try{const p=await pos();openLog(p.coords.latitude,p.coords.longitude,'current location')}catch(e){alert('Could not get GPS')}};
+$('#cn').onclick=()=>$('#dlg').close();
+$('#sv').onclick=()=>{const r=[1,2,3,4].map(i=>+$('#r'+i).value),h=$('#hs').checked,
+ o=Math.max(1,Math.min(5,r.reduce((a,b)=>a+b)/4-(h?1:0))),l=LOG();
+ l.push({date:new Date().toISOString().slice(0,10),lat:cur.la,lon:cur.lo,name:cur.n,sleep:r[0],level:r[1],quiet:r[2],dark:r[3],hassle:h,signs:$('#sg').checked,notes:$('#nt').value,pitch:tl.p!=null?+tl.p.toFixed(1):'',roll:tl.r!=null?+tl.r.toFixed(1):'',overall:+o.toFixed(2)});
+ SAVE(l);$('#nt').value='';$('#hs').checked=false;$('#dlg').close();hist()};
+function hist(){const l=LOG().slice().reverse();
+ $('#hist').innerHTML=l.length?l.slice(0,15).map(h=>`<div class="c"><h3><span>${h.date} · ${(h.name||'').replace(/</g,'&lt;')}</span><span class="sc">${h.overall.toFixed(1)}</span></h3><div class="mu">Sleep ${h.sleep} · Level ${h.level} · Quiet ${h.quiet} · Dark ${h.dark}${h.hassle?' · hassled':''}</div></div>`).join(''):'<div class="mu">No nights logged yet.</div>'}
+$('#ex').onclick=()=>{const l=LOG();if(!l.length)return;const k=Object.keys(l[0]);
+ const csv=[k.join(',')].concat(l.map(r=>k.map(c=>JSON.stringify(r[c]??'')).join(','))).join('\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='camp-spot-nights.csv';a.click()};
+hist();
+</script></body></html>
