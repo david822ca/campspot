@@ -27,12 +27,12 @@ dialog select,dialog textarea{width:100%}.f{font-size:12px;color:var(--mu);margi
 <div class="row"><select id="area"></select><select id="rad"><option value="805">0.5 mi</option><option value="1610" selected>1 mi</option><option value="3219">2 mi</option><option value="4828">3 mi</option><option value="8047">5 mi</option></select></div>
 <div class="row"><button class="p" id="go">Find flat, quiet spots</button></div>
 <div id="st"></div>
-<div id="map"></div><div class="leg" id="leg" style="display:none">Numbered pins = spots (green 80+, yellow 60+, red below) · orange dots = apartment buildings · purple = nights you logged</div>
+<div id="map"></div><div class="leg" id="leg" style="display:none">Numbered pins = spots (green 80+, yellow 60+, red below) · orange dots = apartment buildings · purple = nights you logged · blue = measured tilt</div>
 <div id="res"></div>
 
 <h2>Level meter</h2>
 <div class="c"><div class="mu">Lay the phone flat on the dash, screen up, top toward the front of the car.</div>
-<div class="row"><button id="tb">Start meter</button></div><div id="tv" style="font-weight:700;margin-top:6px"></div></div>
+<div class="row"><button id="tb">Start meter</button><button class="p" id="ms1">Measure here</button></div><div id="tv" style="font-weight:700;margin-top:6px"></div><div id="ms" style="margin-top:6px"></div></div>
 
 <h2>Nights</h2>
 <div class="row"><button id="lg">Log tonight/last night here (GPS)</button><button id="ex">Export CSV</button></div>
@@ -65,27 +65,33 @@ const dist=(a,b,c,d)=>Math.hypot(a-c,b-d);
 function grid(a){const g={};a.forEach(o=>{const k=Math.floor(o.x/60)+','+Math.floor(o.y/60);(g[k]=g[k]||[]).push(o)});
  return(x,y,r)=>{const o=[],i=Math.floor(x/60),j=Math.floor(y/60),n=Math.ceil(r/60);for(let a=i-n;a<=i+n;a++)for(let b=j-n;b<=j+n;b++)for(const q of g[a+','+b]||[])o.push(q);return o}}
 async function overpass(q){
- const urls=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.private.coffee/api/interpreter'];
- for(let n=0;n<2;n++)for(const u of urls){
-  const ac=new AbortController(),t=setTimeout(()=>ac.abort(),50000);
-  st('Loading map data… ('+new URL(u).host+')');
-  try{const res=await fetch(u,{method:'POST',body:'data='+encodeURIComponent(q),signal:ac.signal});
-   if(res.ok){const j=await res.json();clearTimeout(t);if(Array.isArray(j.elements)&&!(j.remark&&/error|timed out/i.test(j.remark)))return j}}catch(e){}
-  clearTimeout(t)}
- throw new Error('Map servers are busy or slow. Wait a minute and try again, or pick a smaller radius.');}
+ const urls=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.openstreetmap.fr/api/interpreter'];
+ const errs=[];
+ for(const u of urls){
+  const h=new URL(u).host,ac=new AbortController(),t=setTimeout(()=>ac.abort(),25000);
+  st('Loading map data… ('+h+')');
+  try{const res=await fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'data='+encodeURIComponent(q),signal:ac.signal});
+   if(!res.ok){errs.push(h+' '+res.status);continue}
+   const j=await res.json();
+   if(j.remark&&/error|timed out|out of memory/i.test(j.remark)){errs.push(h+' overloaded');continue}
+   if(Array.isArray(j.elements))return j;
+   errs.push(h+' bad reply')}
+  catch(e){errs.push(h+' '+(e.name==='AbortError'?'slow':'blocked'))}
+  finally{clearTimeout(t)}}
+ throw new Error('Map servers failed ('+errs.join(', ')+'). Try again in a minute or pick a smaller radius.');}
 async function load(c,R){
  st('Finding apartment complexes…');
- const a=await overpass(`[out:json][timeout:40];(way["building"="apartments"](around:${R},${c[0]},${c[1]});way["building"~"^(residential|dormitory)$"]["building:levels"~"^([3-9]|[1-9][0-9])$"](around:${R},${c[0]},${c[1]}););out center qt;`);
+ const a=await overpass(`[out:json][timeout:25];way["building"="apartments"](around:${R},${c[0]},${c[1]});out center qt;`);
  const g={};
  for(const e of a.elements){if(!e.center)continue;const[x,y]=P(e.center.lat,e.center.lon),k=Math.floor(x/300)+','+Math.floor(y/300);const o=g[k]||(g[k]={n:0,x:0,y:0});o.n++;o.x+=x;o.y+=y}
  const cells=Object.values(g).map(o=>({n:o.n,x:o.x/o.n,y:o.y/o.n,d:Math.hypot(o.x/o.n,o.y/o.n)}));
  if(!cells.length)throw new Error('No apartment complexes found here. Try a bigger radius.');
- const pick=new Set([...cells].sort((p,q)=>q.n-p.n||p.d-q.d).slice(0,40));
- [...cells].sort((p,q)=>p.d-q.d).slice(0,20).forEach(x=>pick.add(x));
+ const pick=new Set([...cells].sort((p,q)=>q.n-p.n||p.d-q.d).slice(0,15));
+ [...cells].sort((p,q)=>p.d-q.d).slice(0,10).forEach(x=>pick.add(x));
  const L=[...pick].map(o=>U(o.x,o.y));
  st(`Loading streets near ${L.length} apartment areas…`);
- const un=f=>'('+L.map(p=>f(p[0],p[1])).join('')+')';
- return overpass(`[out:json][timeout:40];${un((a,b)=>`way["building"](around:220,${a},${b});`)}->.b;${un((a,b)=>`way["highway"~"^(residential|unclassified|tertiary|living_street)$"]["access"!~"^(private|no)$"](around:220,${a},${b});`)}->.h;${un((a,b)=>`node["highway"~"^(street_lamp|bus_stop)$"](around:220,${a},${b});`)}->.n;.b out center tags qt;.h out geom qt;.n out qt;`);
+ const un=f=>'('+L.map(p=>f(p[0],p[1])).join('')+')',ar=(a,b)=>`(around:170,${a},${b})`;
+ return overpass(`[out:json][timeout:25];${un((a,b)=>`way["building"]${ar(a,b)};`)}->.b;${un((a,b)=>`way["highway"="residential"]${ar(a,b)};way["highway"="tertiary"]${ar(a,b)};way["highway"="unclassified"]${ar(a,b)};`)}->.h;${un((a,b)=>`node["highway"="street_lamp"]${ar(a,b)};node["highway"="bus_stop"]${ar(a,b)};`)}->.n;.b out center tags qt;.h out geom qt;.n out qt;`);
 }
 let EC={};try{EC=JSON.parse(localStorage.csf_el||'{}')}catch(e){}
 async function elev(la,lo){const k=la.toFixed(5)+','+lo.toFixed(5);if(k in EC)return EC[k];let v;
@@ -101,6 +107,7 @@ function drawMap(R2,B,hist){
  if(!M){M=L.map('map');L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(M);ML=L.layerGroup().addTo(M)}
  M.invalidateSize();ML.clearLayers();MK=[];
  B.filter(b=>b.apt).forEach(b=>{const p=U(b.x,b.y);L.circleMarker(p,{radius:4,color:'#e08a33',fillColor:'#e08a33',fillOpacity:.7,weight:1}).addTo(ML)});
+ MS().forEach(x=>L.circleMarker([x.lat,x.lon],{radius:6,color:'#38bdf8',fillColor:'#38bdf8',fillOpacity:.8,weight:2}).bindPopup(`Measured ${x.p}% / ${x.r}%`).addTo(ML));
  hist.forEach(h=>L.circleMarker([h.lat,h.lon],{radius:6,color:'#b07cf0',fillColor:'#b07cf0',fillOpacity:.8,weight:2}).bindPopup(`${h.date}: ${h.overall.toFixed(1)}/5`).addTo(ML));
  const pts=[];
  R2.forEach((k,i)=>{const col=k.score>=80?'#5ec27a':k.score>=60?'#e0b341':'#e5645a';
@@ -149,8 +156,10 @@ $('#go').onclick=async()=>{
    try{const e=await Promise.all(q.map(p=>elev(p[0],p[1])));k.al=Math.abs(e[0]-e[1])/24*100;k.cr=Math.abs(e[2]-e[3])/10*100}catch(x){k.al=null}
    st(`Checking slope… ${++done}/${S.length}`)});
   try{if(Object.keys(EC).length>6000)EC={};localStorage.csf_el=JSON.stringify(EC)}catch(e){}
-  const hist=LOG(),R2=[];
-  for(const k of S){if(k.al==null||k.al>4||k.cr>4)continue;
+  const hist=LOG(),R2=[],MM=MS();
+  for(const k of S){const mm=MM.filter(x=>dist(...P(x.lat,x.lon),k.cx,k.cy)<40);
+   if(mm.length){k.al=mm.reduce((a,x)=>a+Math.abs(x.p),0)/mm.length;k.cr=mm.reduce((a,x)=>a+Math.abs(x.r),0)/mm.length;k.meas=mm.length}
+   if(k.al==null||k.al>4||k.cr>4)continue;
    const[la,lo]=U(k.cx,k.cy);const hh=hist.filter(h=>dist(...P(h.lat,h.lon),k.cx,k.cy)<30);
    const hv=hh.length?hh.reduce((a,h)=>a+h.overall,0)/hh.length:null;
    k.score=Math.max(0,Math.round(100-k.ex*7-k.al*7-k.cr*9+(k.across?10:0)+(hv!=null?(hv-3)*10:0)));k.la=la;k.lo=lo;k.hv=hv;k.hn=hh.length;R2.push(k)}
@@ -162,18 +171,31 @@ $('#go').onclick=async()=>{
    const cs=k.al<=2&&k.cr<=2?'ok':'wa';
    return `<div class="c" id="k${i}"><h3 onclick="foc(${i})"><span>${i+1}. ${k.name.replace(/</g,'&lt;')}</span><span class="sc">${k.score}</span></h3>
    <div class="mu">Park on the ${card8(k.nx,k.ny)} curb</div>
-   <div class="${cs}">Grade ${k.al.toFixed(1)}% along · ${k.cr.toFixed(1)}% across</div>
+   <div class="${cs}">${k.meas?'Measured':'Est. grade'} ${k.al.toFixed(1)}% along · ${k.cr.toFixed(1)}% across${k.meas?' ✓':''}</div>
    <div class="mu">${k.hs} home${k.hs==1?'':'s'} on your side · ${k.across?'apartments across ✓':'no apartments across'} · ${k.lamps} light${k.lamps==1?'':'s'} · apts ${Math.round(k.near*3.281)} ft · ${(Math.hypot(k.cx,k.cy)/1609).toFixed(1)} mi from start</div>
    ${k.hv!=null?`<div class="ok">★ ${k.hv.toFixed(1)}/5 over ${k.hn} night${k.hn==1?'':'s'}</div>`:''}
-   <div class="row"><button class="p" onclick="window.open('https://www.google.com/maps/dir/?api=1&destination=${k.la},${k.lo}&travelmode=driving')">Navigate</button><button onclick="openLog(${k.la},${k.lo},'${k.name.replace(/['<]/g,'')}')">Log night</button></div></div>`}).join('');
+   <div class="row"><button class="p" onclick="window.open('https://www.google.com/maps/dir/?api=1&destination=${k.la},${k.lo}&travelmode=driving')">Navigate</button><button onclick="measure(${k.la},${k.lo},'${k.name.replace(/['<]/g,'')}')">Measure</button><button onclick="openLog(${k.la},${k.lo},'${k.name.replace(/['<]/g,'')}')">Log night</button></div></div>`}).join('');
   drawMap(T,B,hist);
  }catch(e){st('Error: '+(e.message||'location or network problem'))}
  finally{$('#go').disabled=false}};
 
-let tOn=0,tl={};
-$('#tb').onclick=()=>{if(tOn)return;tOn=1;$('#tb').textContent='Meter running';
- addEventListener('deviceorientation',e=>{if(e.beta==null)return;tl.p=Math.tan(e.beta*Math.PI/180)*100;tl.r=Math.tan(e.gamma*Math.PI/180)*100;
-  $('#tv').textContent=`Front/back ${tl.p.toFixed(1)}% · Side/side ${tl.r.toFixed(1)}%`})};
+let tOn=0,tl={},buf=[];
+function startTilt(){if(tOn)return;tOn=1;$('#tb').textContent='Meter running';
+ addEventListener('deviceorientation',e=>{if(e.beta==null)return;const p=Math.tan(e.beta*Math.PI/180)*100,r=Math.tan(e.gamma*Math.PI/180)*100;tl.p=p;tl.r=r;buf.push([p,r]);if(buf.length>90)buf.shift();
+  const f=v=>`<span class="${Math.abs(v)<=1.5?'ok':Math.abs(v)<=3?'wa':'bd'}">${v.toFixed(1)}%</span>`;
+  $('#tv').innerHTML=`Front/back ${f(p)} · Side/side ${f(r)}`})}
+$('#tb').onclick=startTilt;
+const MS=()=>JSON.parse(localStorage.csf_meas||'[]');
+async function measure(la,lo,name){
+ startTilt();
+ if(buf.length<20){alert('Meter is starting. Lay the phone flat on the dash, wait 2 seconds, then tap Measure again.');return}
+ const p=buf.reduce((a,b)=>a+b[0],0)/buf.length,r=buf.reduce((a,b)=>a+b[1],0)/buf.length;
+ if(la==null){try{const g=await pos();la=g.coords.latitude;lo=g.coords.longitude}catch(e){alert('Could not get GPS');return}}
+ const m=MS();m.push({date:new Date().toISOString().slice(0,10),lat:la,lon:lo,name:(name||'here').replace(/[<>&]/g,''),p:+p.toFixed(1),r:+r.toFixed(1)});
+ localStorage.csf_meas=JSON.stringify(m);meas();
+ alert(`Saved: front/back ${p.toFixed(1)}%, side/side ${r.toFixed(1)}%`)}
+function meas(){$('#ms').innerHTML=MS().slice().reverse().slice(0,5).map(x=>`<div class="mu">${x.date} · ${x.name} · ${x.p}% / ${x.r}%</div>`).join('')}
+$('#ms1').onclick=()=>measure(null,null,'here');
 let cur={};
 function openLog(la,lo,n){cur={la,lo,n};$('#dt').textContent='Log night: '+(n||'this spot');$('#dlg').showModal()}
 $('#lg').onclick=async()=>{try{const p=await pos();openLog(p.coords.latitude,p.coords.longitude,'current location')}catch(e){alert('Could not get GPS')}};
@@ -187,5 +209,5 @@ function hist(){const l=LOG().slice().reverse();
 $('#ex').onclick=()=>{const l=LOG();if(!l.length)return;const k=Object.keys(l[0]);
  const csv=[k.join(',')].concat(l.map(r=>k.map(c=>JSON.stringify(r[c]??'')).join(','))).join('\n');
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='camp-spot-nights.csv';a.click()};
-hist();
+hist();meas();
 </script></body></html>
